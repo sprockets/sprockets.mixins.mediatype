@@ -12,6 +12,8 @@ from __future__ import annotations
 import base64
 import collections.abc
 import dataclasses
+import decimal
+import ipaddress
 import json
 import string
 import typing
@@ -38,18 +40,32 @@ _FORM_URLENCODING_PLUS = _FORM_URLENCODING.copy()
 _FORM_URLENCODING_PLUS[ord(' ')] = '+'
 
 
+_STRING_COERCIBLE_TYPES = (
+    uuid.UUID,
+    decimal.Decimal,
+    ipaddress.IPv4Address,
+    ipaddress.IPv6Address,
+    ipaddress.IPv4Interface,
+    ipaddress.IPv6Interface,
+    ipaddress.IPv4Network,
+    ipaddress.IPv6Network,
+)
+
+
 def _coerce_value(obj: type_info.Serializable) -> str | bytes | None:
     """Common value coercion used for JSON & MsgPack.
 
     Converts special types to their serializable representations:
     - uuid.UUID -> str
+    - decimal.Decimal -> str
+    - ipaddress.IPv4/6 Address, Interface, Network -> str
     - bytearray -> bytes
     - memoryview -> bytes
     - DefinesIsoFormat -> str (ISO format)
 
     Returns None if the object type is not handled by this function.
     """
-    if isinstance(obj, uuid.UUID):
+    if isinstance(obj, _STRING_COERCIBLE_TYPES):
         return str(obj)
     if isinstance(obj, bytearray):
         return bytes(obj)
@@ -57,6 +73,34 @@ def _coerce_value(obj: type_info.Serializable) -> str | bytes | None:
         return obj.tobytes()
     if isinstance(obj, type_info.DefinesIsoFormat):
         return obj.isoformat()
+    return None
+
+
+def _coerce_mapping(
+    obj: type_info.Serializable,
+) -> dict[str, typing.Any] | None:
+    """Convert structured model/dataclass objects into a plain dict.
+
+    Supports:
+    - pydantic.BaseModel instances (via ``model_dump(mode='python')``)
+    - duck-typed ``type_info.PydanticModel`` instances
+    - dataclass instances (via ``dataclasses.asdict``)
+    - duck-typed objects defining a callable ``dict()`` method
+    """
+    if isinstance(obj, type):
+        return None
+    if pydantic is not None and isinstance(obj, pydantic.BaseModel):
+        return obj.model_dump(mode='python')
+    if isinstance(obj, type_info.PydanticModel):
+        return obj.model_dump(mode='python')
+    if dataclasses.is_dataclass(obj):
+        return dataclasses.asdict(obj)
+    if not isinstance(obj, collections.abc.Mapping):
+        to_dict = getattr(obj, 'dict', None)
+        if callable(to_dict):
+            result = to_dict()
+            if isinstance(result, dict):
+                return result
     return None
 
 
@@ -144,7 +188,14 @@ class JSONTranscoder(handlers.TextContentHandler):
         +-----------------------------+---------------------------------------+
         | :class:`uuid.UUID`          | Same as ``str(value)``                |
         +-----------------------------+---------------------------------------+
-        | :class:`pydantic.BaseModel` | `value.model_dump(mode='python')``    |
+        | :class:`decimal.Decimal`    | Same as ``str(value)``                |
+        +-----------------------------+---------------------------------------+
+        | :mod:`ipaddress` types      | Same as ``str(value)``                |
+        +-----------------------------+---------------------------------------+
+        | dataclasses                 | ``dataclasses.asdict(value)``         |
+        +-----------------------------+---------------------------------------+
+        | :class:`pydantic.BaseModel` | ``value.model_dump(mode='python')``   |
+        | or duck-typed model         | or ``value.dict()``                   |
         +-----------------------------+---------------------------------------+
 
         """
@@ -152,8 +203,8 @@ class JSONTranscoder(handlers.TextContentHandler):
             if isinstance(result, bytes):
                 return base64.b64encode(result).decode('ASCII')
             return result
-        if pydantic is not None and isinstance(obj, pydantic.BaseModel):
-            return obj.model_dump(mode='python')
+        if (mapping := _coerce_mapping(obj)) is not None:
+            return mapping
         raise TypeError('{!r} is not JSON serializable'.format(obj))
 
 
@@ -271,8 +322,8 @@ class MsgPackTranscoder(handlers.BinaryContentHandler):
         if isinstance(datum, (bytes, str)):
             return datum
 
-        if pydantic is not None and isinstance(datum, pydantic.BaseModel):
-            return self.normalize_datum(datum.model_dump(mode='python'))
+        if (mapping := _coerce_mapping(datum)) is not None:
+            return self.normalize_datum(mapping)
 
         if isinstance(datum, (collections.abc.Sequence, collections.abc.Set)):
             return [self.normalize_datum(item) for item in datum]  # type: ignore[arg-type]
@@ -485,7 +536,7 @@ class FormUrlEncodedTranscoder:
         if isinstance(datum, str):
             pass  # optimization: skip additional checks for strings
         elif isinstance(
-            datum, (float, int, str, uuid.UUID)
+            datum, (float, int, str, *_STRING_COERCIBLE_TYPES)
         ) and not isinstance(datum, bool):
             datum = str(datum)
         elif (
@@ -507,8 +558,8 @@ class FormUrlEncodedTranscoder:
         self, value: type_info.Serializable
     ) -> typing.Iterable[typing.Tuple[typing.Any, typing.Any]]:
         tuples: typing.Iterable[typing.Tuple[typing.Any, typing.Any]]
-        if pydantic is not None and isinstance(value, pydantic.BaseModel):
-            value = value.model_dump(mode='python')
+        if (mapping := _coerce_mapping(value)) is not None:
+            value = mapping
         if isinstance(value, collections.abc.Mapping):
             tuples = value.items()
         else:
