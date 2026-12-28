@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import decimal
+import ipaddress
 import typing
 import uuid
 from collections import abc
@@ -45,13 +47,36 @@ class PydanticModel(Protocol):
         ...
 
 
+@runtime_checkable
+class DataclassInstance(Protocol):
+    """Class that resembles a dataclass instance."""
+
+    __dataclass_fields__: typing.ClassVar[dict[str, typing.Any]]
+
+
+@runtime_checkable
+class DictModel(Protocol):
+    """Object providing a ``dict()`` serialization method."""
+
+    def dict(self) -> dict[str, typing.Any]:
+        """Serialize the object to a dictionary."""
+        ...
+
+
 SerializablePrimitives = (
     type(None),
     bool,
     bytearray,
     bytes,
+    decimal.Decimal,
     float,
     int,
+    ipaddress.IPv4Address,
+    ipaddress.IPv6Address,
+    ipaddress.IPv4Interface,
+    ipaddress.IPv6Interface,
+    ipaddress.IPv4Network,
+    ipaddress.IPv6Network,
     memoryview,
     str,
     uuid.UUID,
@@ -59,13 +84,22 @@ SerializablePrimitives = (
 """Use this with isinstance to identify simple values."""
 
 Serializable: typing.TypeAlias = typing.Union[
+    DataclassInstance,
     DefinesIsoFormat,
+    DictModel,
     None,
     bool,
     bytearray,
     bytes,
+    decimal.Decimal,
     float,
     int,
+    ipaddress.IPv4Address,
+    ipaddress.IPv6Address,
+    ipaddress.IPv4Interface,
+    ipaddress.IPv6Interface,
+    ipaddress.IPv4Network,
+    ipaddress.IPv6Network,
     memoryview,
     str,
     abc.Mapping[str, object],

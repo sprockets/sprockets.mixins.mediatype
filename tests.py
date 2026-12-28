@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import datetime
+import decimal
+import ipaddress
 import json
 import math
 import os
@@ -864,3 +867,119 @@ class PydanticSupportTests(unittest.TestCase):
             self.normalized, doseq=True, quote_via=urllib.parse.quote
         )
         self.assertEqual(expected.encode(), result)
+
+
+@dataclasses.dataclass
+class SampleAddress:
+    ip: ipaddress.IPv4Address
+    network: ipaddress.IPv6Network
+    interface: ipaddress.IPv4Interface
+
+
+@dataclasses.dataclass
+class SampleOrder:
+    amount: decimal.Decimal
+    address: SampleAddress
+    created: datetime.datetime
+
+
+class DuckTypedDictModel:
+    def __init__(self, name: str, price: decimal.Decimal) -> None:
+        self.name = name
+        self.price = price
+
+    def dict(self) -> dict[str, object]:
+        return {'name': self.name, 'price': self.price}
+
+
+class ExtraTypeSerializationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.now = datetime.datetime(
+            2025, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc
+        )
+        self.order = SampleOrder(
+            amount=decimal.Decimal('123.450'),
+            address=SampleAddress(
+                ip=ipaddress.IPv4Address('192.0.2.10'),
+                network=ipaddress.IPv6Network('2001:db8::/32'),
+                interface=ipaddress.IPv4Interface('192.0.2.10/24'),
+            ),
+            created=self.now,
+        )
+        self.expected_order = {
+            'amount': '123.450',
+            'address': {
+                'ip': '192.0.2.10',
+                'network': '2001:db8::/32',
+                'interface': '192.0.2.10/24',
+            },
+            'created': self.now.isoformat(),
+        }
+
+    def test_json_serializes_decimal_ipaddress_dataclass_and_duck_model(
+        self,
+    ) -> None:
+        transcoder = transcoders.JSONTranscoder()
+        _, raw = transcoder.to_bytes(self.order)
+        self.assertEqual(self.expected_order, json.loads(raw.decode()))
+
+        _, raw_model = transcoder.to_bytes(
+            DuckTypedDictModel('book', decimal.Decimal('9.99'))
+        )
+        self.assertEqual(
+            {'name': 'book', 'price': '9.99'},
+            json.loads(raw_model.decode()),
+        )
+
+        # Class objects themselves should not be treated as dataclass instances
+        with self.assertRaises(TypeError):
+            transcoder.to_bytes(SampleOrder)  # type: ignore[arg-type]
+
+    def test_msgpack_serializes_decimal_ipaddress_dataclass_and_duck_model(
+        self,
+    ) -> None:
+        transcoder = transcoders.MsgPackTranscoder()
+        _, raw = transcoder.to_bytes(self.order)
+        self.assertEqual(self.expected_order, umsgpack.unpackb(raw))
+
+        _, raw_model = transcoder.to_bytes(
+            DuckTypedDictModel('book', decimal.Decimal('9.99'))
+        )
+        self.assertEqual(
+            {'name': 'book', 'price': '9.99'},
+            umsgpack.unpackb(raw_model),
+        )
+
+    def test_form_urlencoded_serializes_decimal_ipaddress_and_dataclass(
+        self,
+    ) -> None:
+        transcoder = transcoders.FormUrlEncodedTranscoder()
+        _, raw = transcoder.to_bytes(
+            {
+                'amount': decimal.Decimal('42.50'),
+                'ip': ipaddress.IPv6Address('2001:db8::1'),
+                'net': ipaddress.IPv4Network('10.0.0.0/8'),
+            }
+        )
+        self.assertEqual(
+            b'amount=42.50&ip=2001%3Adb8%3A%3A1&net=10.0.0.0%2F8',
+            raw,
+        )
+
+        _, raw_dc = transcoder.to_bytes(
+            SampleAddress(
+                ip=ipaddress.IPv4Address('192.0.2.1'),
+                network=ipaddress.IPv6Network('2001:db8::/32'),
+                interface=ipaddress.IPv4Interface('192.0.2.1/24'),
+            )
+        )
+        self.assertEqual(
+            b'ip=192.0.2.1&network=2001%3Adb8%3A%3A%2F32&interface=192.0.2.1%2F24',
+            raw_dc,
+        )
+
+        _, raw_model = transcoder.to_bytes(
+            DuckTypedDictModel('pen', decimal.Decimal('1.25'))
+        )
+        self.assertEqual(b'name=pen&price=1.25', raw_model)
